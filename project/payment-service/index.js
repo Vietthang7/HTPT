@@ -1,0 +1,100 @@
+const express = require('express');
+const { Kafka } = require('kafkajs');
+const { PrismaClient } = require('@prisma/client');
+const chalk = require('chalk');
+
+const app = express();
+app.use(express.json());
+
+const prisma = new PrismaClient();
+
+const kafka = new Kafka({
+  clientId: 'payment-service',
+  brokers: ['localhost:9094']
+});
+
+const producer = kafka.producer();
+const consumer = kafka.consumer({ groupId: 'payment-group' });
+
+async function initKafka() {
+  await producer.connect();
+  console.log(chalk.green('[PAYMENT_SERVICE] ✅ Đã kết nối tới Kafka (Producer)'));
+
+  await consumer.connect();
+  console.log(chalk.green('[PAYMENT_SERVICE] ✅ Đã kết nối tới Kafka (Consumer)'));
+  
+  await consumer.subscribe({ topic: 'booking-events', fromBeginning: true });
+
+  await consumer.run({
+    eachMessage: async ({ topic, partition, message }) => {
+      const event = JSON.parse(message.value.toString());
+      console.log(chalk.cyan(`\n--------------------------------------------------`));
+      console.log(chalk.cyan(`[PAYMENT_SERVICE] 📥 NHẬN EVENT TỪ KAFKA <- Topic [booking-events]: ${event.type}`));
+      
+      if (event.type === 'BookingCreated') {
+        const { bookingId, userId, price } = event.payload;
+        console.log(chalk.yellow(`[PAYMENT_SERVICE] ⚙️ Đang xử lý trừ tiền $${price} cho User #${userId}...`));
+
+        // Kiểm tra số dư
+        const wallet = await prisma.wallet.findUnique({ where: { userId } });
+        
+        let paymentSuccess = false;
+        if (wallet && wallet.balance >= price) {
+          // Trừ tiền
+          await prisma.wallet.update({
+            where: { userId },
+            data: { balance: wallet.balance - price }
+          });
+          paymentSuccess = true;
+          console.log(chalk.green(`[PAYMENT_SERVICE] ✅ Trừ tiền thành công! Số dư còn lại: $${wallet.balance - price}`));
+        } else {
+          console.log(chalk.red(`[PAYMENT_SERVICE] ❌ Từ chối: Số dư không đủ (hoặc không tìm thấy ví)!`));
+        }
+
+        // Bắn event trả lại
+        const responseEvent = {
+          type: paymentSuccess ? 'PaymentSuccess' : 'PaymentFailed',
+          payload: { bookingId, userId }
+        };
+
+        await producer.send({
+          topic: 'payment-events',
+          messages: [{ value: JSON.stringify(responseEvent) }],
+        });
+        
+        const color = paymentSuccess ? chalk.magenta : chalk.redBright;
+        console.log(color(`[PAYMENT_SERVICE] 📤 BẮN KAFKA EVENT -> Topic [payment-events]: "${responseEvent.type}" cho Đơn #${bookingId}`));
+        console.log(chalk.cyan(`--------------------------------------------------\n`));
+      }
+    },
+  });
+}
+
+initKafka().catch(console.error);
+
+// API nạp tiền vào ví ảo để test
+app.post('/wallets', async (req, res) => {
+  try {
+    const { userId, balance } = req.body;
+    const wallet = await prisma.wallet.upsert({
+      where: { userId },
+      update: { balance: { increment: balance } },
+      create: { userId, balance }
+    });
+    console.log(chalk.blue(`[PAYMENT_SERVICE] 💰 User #${userId} vừa nạp thêm $${balance}. Tổng số dư: $${wallet.balance}`));
+    res.json({ message: 'Wallet updated', wallet });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.get('/wallets/:userId', async (req, res) => {
+  const wallet = await prisma.wallet.findUnique({ where: { userId: parseInt(req.params.userId) } });
+  res.json(wallet);
+});
+
+const PORT = 3002;
+app.listen(PORT, () => {
+  console.log(chalk.bgBlue.white(`[PAYMENT_SERVICE] 🚀 Server đang chạy tại http://localhost:${PORT}`));
+});
