@@ -26,7 +26,7 @@
 
 <nav class="navbar navbar-expand-lg navbar-dark bg-dark">
     <div class="container-fluid">
-        <a class="navbar-brand" href="#"><i class="fas fa-network-wired me-2"></i> Saga Pattern Demo (Kafka)</a>
+        <a class="navbar-brand" href="#"><i class="fas fa-network-wired me-2"></i> Saga Pattern + Outbox + Debezium CDC</a>
         <span class="navbar-text text-light">Microservices Architecture</span>
     </div>
 </nav>
@@ -230,7 +230,7 @@
                 body: JSON.stringify({ userId, roomId, price })
             });
             const data = await res.json();
-            addLog(`<span class="text-warning">Booking #${data.booking.id} đã lưu (PENDING). Bắn event BookingCreated lên Kafka...</span>`);
+            addLog(`<span class="text-warning">Booking #${data.booking.id} đã lưu (PENDING). Outbox+CDC sẽ tự đẩy event lên Kafka...</span>`);
             fetchBookings();
             
             // Auto refresh wallets sau 1 giây vì payment có thể trừ tiền ngay lập tức

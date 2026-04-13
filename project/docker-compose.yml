@@ -9,6 +9,7 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
+    command: ["postgres", "-c", "wal_level=logical"]
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
@@ -37,6 +38,26 @@ services:
       KAFKA_NUM_PARTITIONS: 1
     volumes:
       - kafka_data:/bitnami/kafka
+    networks:
+      - microservices-net
+
+  debezium:
+    image: debezium/connect:2.5
+    container_name: booking_debezium
+    ports:
+      - "8083:8083"
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: debezium-connect
+      CONFIG_STORAGE_TOPIC: debezium_configs
+      OFFSET_STORAGE_TOPIC: debezium_offsets
+      STATUS_STORAGE_TOPIC: debezium_statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+    depends_on:
+      - kafka
+      - postgres
     networks:
       - microservices-net
 

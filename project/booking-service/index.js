@@ -18,18 +18,16 @@ function broadcastLog(msg, color) {
 
 const prisma = new PrismaClient();
 
+// Kafka - chỉ cần Consumer (nhận payment-events)
+// Producer đã được thay thế bằng Debezium CDC đọc bảng OutboxEvent
 const kafka = new Kafka({
   clientId: 'booking-service',
   brokers: ['localhost:9094']
 });
 
-const producer = kafka.producer();
 const consumer = kafka.consumer({ groupId: 'booking-group' });
 
 async function initKafka() {
-  await producer.connect();
-  console.log(chalk.green('[BOOKING_SERVICE] ✅ Đã kết nối tới Kafka (Producer)'));
-
   await consumer.connect();
   console.log(chalk.green('[BOOKING_SERVICE] ✅ Đã kết nối tới Kafka (Consumer)'));
   
@@ -81,31 +79,38 @@ app.post('/bookings', async (req, res) => {
     console.log(chalk.blue(`\n[BOOKING_SERVICE] 🔵 Nhận API tạo đơn phòng từ khách hàng (User: ${userId}, Room: ${roomId}, Price: $${price})...`));
     broadcastLog(`[BOOKING] 🔵 Tạo Booking: User #${userId}, Phòng: ${roomId}, Giá: $${price}`, 'deepskyblue');
 
-    // 1. Lưu DB trạng thái PENDING
-    const booking = await prisma.booking.create({
-      data: { userId, roomId, price, status: 'PENDING' }
+    // ✅ OUTBOX PATTERN: Dùng Transaction ghi Booking + OutboxEvent cùng lúc (Atomic)
+    // Debezium CDC sẽ tự đọc bảng OutboxEvent và đẩy lên Kafka
+    const result = await prisma.$transaction(async (tx) => {
+      // 1. Lưu Booking
+      const booking = await tx.booking.create({
+        data: { userId, roomId, price, status: 'PENDING' }
+      });
+
+      // 2. Lưu OutboxEvent (cùng transaction → đảm bảo atomic)
+      await tx.outboxEvent.create({
+        data: {
+          aggregateType: 'Booking',
+          aggregateId: String(booking.id),
+          eventType: 'BookingCreated',
+          payload: JSON.stringify({
+            bookingId: booking.id,
+            userId: booking.userId,
+            price: booking.price
+          })
+        }
+      });
+
+      return booking;
     });
-    console.log(chalk.yellow(`[BOOKING_SERVICE] 💾 Lưu Database: Đơn hàng #${booking.id} (Trạng thái: PENDING)`));
-    broadcastLog(`[BOOKING] 💾 DB: Đơn #${booking.id} → PENDING`, 'orange');
 
-    // 2. Bắn Kafka event
-    const event = {
-      type: 'BookingCreated',
-      payload: {
-        bookingId: booking.id,
-        userId: booking.userId,
-        price: booking.price
-      }
-    };
+    console.log(chalk.yellow(`[BOOKING_SERVICE] 💾 Transaction OK: Booking #${result.id} + OutboxEvent (PENDING)`));
+    broadcastLog(`[BOOKING] 💾 Transaction: Đơn #${result.id} + OutboxEvent → DB (atomic)`, 'orange');
 
-    await producer.send({
-      topic: 'booking-events',
-      messages: [{ value: JSON.stringify(event) }],
-    });
-    console.log(chalk.magenta(`[BOOKING_SERVICE] 📤 BẮN KAFKA EVENT -> Topic [booking-events]: "BookingCreated" cho Đơn #${booking.id}`));
-    broadcastLog(`[BOOKING] 📤 Kafka → booking-events: BookingCreated (Đơn #${booking.id})`, 'violet');
+    console.log(chalk.magenta(`[BOOKING_SERVICE] 📡 Debezium CDC sẽ tự đọc OutboxEvent và đẩy lên Kafka...`));
+    broadcastLog(`[BOOKING] 📡 Chờ Debezium CDC đọc OutboxEvent → Kafka...`, 'violet');
 
-    res.json({ message: 'Booking created, processing payment...', booking });
+    res.json({ message: 'Booking created, processing payment via Outbox+CDC...', booking: result });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: error.message });

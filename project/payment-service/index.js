@@ -25,16 +25,71 @@ const producer = kafka.producer();
 const consumer = kafka.consumer({ groupId: 'payment-group' });
 
 async function runConsumer() {
-  await consumer.subscribe({ topic: 'booking-events', fromBeginning: true });
+  // Subscribe topic do Debezium Outbox Router tạo ra
+  await consumer.subscribe({ topic: 'outbox.event.booking-events', fromBeginning: true });
   await consumer.run({
     eachMessage: async ({ topic, partition, message }) => {
-      const event = JSON.parse(message.value.toString());
+      const rawValue = message.value ? message.value.toString() : null;
+      if (!rawValue) return;
+
+      // Debezium Outbox Event Router:
+      // - message.headers.eventType = tên event (Buffer)
+      // - message.value = payload JSON trực tiếp
+      const eventType = message.headers && message.headers.eventType
+        ? message.headers.eventType.toString()
+        : null;
+
+      let payload;
+      try {
+        const parsed = JSON.parse(rawValue);
+        if (parsed.bookingId !== undefined) {
+          // Case 1: Outbox EventRouter gửi payload trực tiếp {"bookingId":..., "userId":..., "price":...}
+          payload = parsed;
+        } else if (parsed.after !== undefined) {
+          // Case 2: Raw CDC envelope {"before":null, "after":{id, aggregateType, payload, ...}, "op":"c"}
+          const inner = parsed.after.payload;
+          payload = typeof inner === 'string' ? JSON.parse(inner) : inner;
+        } else if (parsed.payload !== undefined) {
+          // Case 3: Schema envelope {"schema":{...}, "payload": "..." hoặc {...}}
+          const inner = parsed.payload;
+          if (typeof inner === 'string') {
+            const innerParsed = JSON.parse(inner);
+            if (innerParsed.after !== undefined) {
+              const p = innerParsed.after.payload;
+              payload = typeof p === 'string' ? JSON.parse(p) : p;
+            } else {
+              payload = innerParsed;
+            }
+          } else if (inner && inner.after !== undefined) {
+            const p = inner.after.payload;
+            payload = typeof p === 'string' ? JSON.parse(p) : p;
+          } else {
+            payload = inner;
+          }
+        } else {
+          console.error(chalk.red('[PAYMENT_SERVICE] ⚠️ Unknown message format:', rawValue.substring(0, 300)));
+          return;
+        }
+      } catch (e) {
+        console.error(chalk.red('[PAYMENT_SERVICE] ⚠️ Parse payload error:', e.message));
+        return;
+      }
+
+      if (!eventType) {
+        console.error(chalk.red('[PAYMENT_SERVICE] ⚠️ Không tìm thấy eventType trong header. Headers:', JSON.stringify(message.headers)));
+        return;
+      }
+
+      const event = { type: eventType, payload };
+
       console.log(chalk.cyan(`\n--------------------------------------------------`));
-      console.log(chalk.cyan(`[PAYMENT_SERVICE] 📥 NHẬN EVENT TỪ KAFKA <- Topic [booking-events]: ${event.type}`));
-      broadcastLog(`[PAYMENT] 📥 Kafka ← booking-events: ${event.type}`, 'cyan');
+      console.log(chalk.cyan(`[PAYMENT_SERVICE] 📥 NHẬN EVENT TỪ KAFKA (via Debezium CDC) <- Topic [outbox.event.booking-events]: ${event.type}`));
+      broadcastLog(`[PAYMENT] 📥 Kafka (CDC) ← outbox.event.booking-events: ${event.type}`, 'cyan');
       
       if (event.type === 'BookingCreated') {
-        const { bookingId, userId, price } = event.payload;
+        const bookingId = parseInt(event.payload.bookingId);
+        const userId    = parseInt(event.payload.userId);
+        const price     = parseFloat(event.payload.price);
         console.log(chalk.yellow(`[PAYMENT_SERVICE] ⚙️ Đang xử lý trừ tiền $${price} cho User #${userId}...`));
         broadcastLog(`[PAYMENT] ⚙️ Xử lý thanh toán $${price} cho User #${userId}`, 'orange');
 
