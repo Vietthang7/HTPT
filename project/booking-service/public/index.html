@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Saga Pattern Demo - Distributed Systems</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <style>
+        body { background-color: #f8f9fa; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        .card { box-shadow: 0 4px 6px rgba(0,0,0,0.1); border: none; margin-bottom: 20px; }
+        .card-header { font-weight: bold; background-color: #fff; border-bottom: 2px solid #f0f0f0; }
+        .status-badge { width: 100px; text-align: center; }
+        .wallet-card { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; }
+        .booking-card { background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%); color: white; }
+        #logArea { 
+            background-color: #2b2b2b; color: #a9b7c6; 
+            height: 250px; overflow-y: auto; font-family: monospace; 
+            padding: 10px; border-radius: 5px;
+        }
+        .log-time { color: #6a8759; }
+        .log-info { color: #cc7832; }
+    </style>
+</head>
+<body>
+
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark">
+    <div class="container-fluid">
+        <a class="navbar-brand" href="#"><i class="fas fa-network-wired me-2"></i> Saga Pattern Demo (Kafka)</a>
+        <span class="navbar-text text-light">Microservices Architecture</span>
+    </div>
+</nav>
+
+<div class="container-fluid mt-4 px-4">
+    <div class="row">
+        <!-- Cột 1: Quản lý Wallet -->
+        <div class="col-md-3">
+            <div class="card wallet-card">
+                <div class="card-header bg-transparent border-light"><i class="fas fa-wallet me-2"></i>Payment Service</div>
+                <div class="card-body">
+                    <h5 class="card-title">Nạp tiền vào ví</h5>
+                    <form id="topupForm">
+                        <div class="mb-3">
+                            <label class="form-label">User ID</label>
+                            <input type="number" class="form-control" id="walletUserId" value="1" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Số tiền ($)</label>
+                            <input type="number" class="form-control" id="walletAmount" value="1000" required>
+                        </div>
+                        <button type="submit" class="btn btn-light w-100 fw-bold text-primary">Nạp tiền</button>
+                    </form>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header"><i class="fas fa-users me-2"></i>Danh sách Ví (Users)</div>
+                <div class="card-body p-0">
+                    <ul class="list-group list-group-flush" id="walletList">
+                        <li class="list-group-item text-center text-muted">Đang tải...</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <!-- Cột 2: Booking -->
+        <div class="col-md-3">
+            <div class="card booking-card">
+                <div class="card-header bg-transparent border-light"><i class="fas fa-hotel me-2"></i>Booking Service</div>
+                <div class="card-body">
+                    <h5 class="card-title">Tạo Đơn Đặt Phòng</h5>
+                    <form id="bookingForm">
+                        <div class="mb-3">
+                            <label class="form-label">User ID (Người đặt)</label>
+                            <input type="number" class="form-control" id="bookUserId" value="1" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Mã phòng (Room ID)</label>
+                            <input type="text" class="form-control" id="bookRoomId" value="ROOM-101" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Giá tiền ($)</label>
+                            <input type="number" class="form-control" id="bookPrice" value="200" required>
+                        </div>
+                        <button type="submit" class="btn btn-light w-100 fw-bold text-success">Đặt Phòng Ngay</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- Cột 3: Trạng thái & Logs -->
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <span><i class="fas fa-list-alt me-2"></i>Lịch sử Giao dịch (Saga States)</span>
+                    <button class="btn btn-sm btn-outline-secondary" onclick="fetchBookings()"><i class="fas fa-sync-alt"></i> Tải lại</button>
+                </div>
+                <div class="card-body p-0" style="height: 350px; overflow-y: auto;">
+                    <table class="table table-hover mb-0">
+                        <thead class="table-light sticky-top">
+                            <tr>
+                                <th>ID</th>
+                                <th>User</th>
+                                <th>Phòng</th>
+                                <th>Giá</th>
+                                <th>Trạng thái Saga</th>
+                            </tr>
+                        </thead>
+                        <tbody id="bookingList">
+                            <tr><td colspan="5" class="text-center">Đang tải...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Terminal Logs -->
+            <div class="card bg-dark text-light mb-0">
+                <div class="card-header border-secondary text-secondary">
+                    <i class="fas fa-terminal me-2"></i>Hệ thống Log (Mô phỏng)
+                </div>
+                <div class="card-body p-0">
+                    <div id="logArea">
+                        <div><span class="log-time">[System]</span> <span class="log-info">Giao diện kết nối thành công tới các Services...</span></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const PAYMENT_API = 'http://localhost:3002';
+    const BOOKING_API = 'http://localhost:3001';
+
+    function addLog(msg) {
+        const logArea = document.getElementById('logArea');
+        const time = new Date().toLocaleTimeString();
+        logArea.innerHTML += `<div><span class="log-time">[${time}]</span> <span class="text-light">${msg}</span></div>`;
+        logArea.scrollTop = logArea.scrollHeight;
+    }
+
+    // Lấy danh sách ví
+    async function fetchWallets() {
+        try {
+            const res = await fetch(`${PAYMENT_API}/wallets`);
+            const wallets = await res.json();
+            const list = document.getElementById('walletList');
+            list.innerHTML = '';
+            if(wallets.length === 0) {
+                list.innerHTML = '<li class="list-group-item text-center text-muted">Chưa có User nào nạp tiền</li>';
+            }
+            wallets.forEach(w => {
+                list.innerHTML += `<li class="list-group-item d-flex justify-content-between align-items-center">
+                    User #${w.userId}
+                    <span class="badge bg-primary rounded-pill">$${w.balance}</span>
+                </li>`;
+            });
+        } catch (e) {
+            console.error(e);
+        }
+    }
+
+    // Lấy danh sách bookings
+    async function fetchBookings() {
+        try {
+            const res = await fetch(`${BOOKING_API}/bookings`);
+            const bookings = await res.json();
+            const tbody = document.getElementById('bookingList');
+            tbody.innerHTML = '';
+            
+            bookings.forEach(b => {
+                let badgeClass = 'bg-warning text-dark';
+                let icon = '<i class="fas fa-spinner fa-spin"></i>';
+                if (b.status === 'CONFIRMED') {
+                    badgeClass = 'bg-success';
+                    icon = '<i class="fas fa-check"></i>';
+                } else if (b.status === 'CANCELLED') {
+                    badgeClass = 'bg-danger';
+                    icon = '<i class="fas fa-times"></i>';
+                }
+
+                tbody.innerHTML += `
+                    <tr>
+                        <td>#${b.id}</td>
+                        <td>User ${b.userId}</td>
+                        <td>${b.roomId}</td>
+                        <td>$${b.price}</td>
+                        <td><span class="badge ${badgeClass} status-badge">${icon} ${b.status}</span></td>
+                    </tr>
+                `;
+            });
+        } catch (e) {
+            console.error(e);
+        }
+    }
+
+    // Nạp tiền
+    document.getElementById('topupForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const userId = parseInt(document.getElementById('walletUserId').value);
+        const amount = parseInt(document.getElementById('walletAmount').value);
+        
+        try {
+            addLog(`Gọi API: Nạp $${amount} cho User #${userId}...`);
+            const res = await fetch(`${PAYMENT_API}/wallets`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ userId, balance: amount })
+            });
+            const data = await res.json();
+            addLog(`<span class="text-success">Thành công! Số dư hiện tại của User #${userId} là $${data.wallet.balance}</span>`);
+            fetchWallets();
+        } catch (error) {
+            addLog(`<span class="text-danger">Lỗi nạp tiền: ${error.message}</span>`);
+        }
+    });
+
+    // Tạo booking
+    document.getElementById('bookingForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const userId = parseInt(document.getElementById('bookUserId').value);
+        const roomId = document.getElementById('bookRoomId').value;
+        const price = parseInt(document.getElementById('bookPrice').value);
+        
+        try {
+            addLog(`Gọi API: Tạo Booking cho User #${userId}, Phòng: ${roomId}, Giá: $${price}...`);
+            const res = await fetch(`${BOOKING_API}/bookings`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ userId, roomId, price })
+            });
+            const data = await res.json();
+            addLog(`<span class="text-warning">Booking #${data.booking.id} đã lưu (PENDING). Bắn event BookingCreated lên Kafka...</span>`);
+            fetchBookings();
+            
+            // Auto refresh wallets sau 1 giây vì payment có thể trừ tiền ngay lập tức
+            setTimeout(() => {
+                fetchWallets();
+            }, 1000);
+        } catch (error) {
+            addLog(`<span class="text-danger">Lỗi tạo booking: ${error.message}</span>`);
+        }
+    });
+
+    // Khởi tạo và polling (tải lại DB tự động mỗi 2 giây để thấy trạng thái đổi)
+    fetchWallets();
+    fetchBookings();
+    
+    setInterval(() => {
+        fetchWallets();
+        fetchBookings();
+    }, 2000); // Polling mỗi 2 giây
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>

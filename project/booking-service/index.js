@@ -3,8 +3,12 @@ const { Kafka } = require('kafkajs');
 const { PrismaClient } = require('@prisma/client');
 const chalk = require('chalk');
 
+const cors = require('cors');
+const path = require('path');
 const app = express();
+app.use(cors());
 app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
 
 const prisma = new PrismaClient();
 
@@ -89,7 +93,16 @@ app.get('/bookings/:id', async (req, res) => {
   res.json(booking);
 });
 
+app.get('/bookings', async (req, res) => {
+  const bookings = await prisma.booking.findMany({
+    orderBy: {
+      id: 'desc'
+    }
+  });
+  res.json(bookings);
+});
+
 const PORT = 3001;
 app.listen(PORT, () => {
-  console.log(chalk.bgBlue.white(`[BOOKING_SERVICE] 🚀 Server đang chạy tại http://localhost:${PORT}`));
+  console.log(chalk.blue(`[BOOKING_SERVICE] 🚀 Server đang chạy tại http://localhost:${PORT}`));
 });

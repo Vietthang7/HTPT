@@ -3,7 +3,9 @@ const { Kafka } = require('kafkajs');
 const { PrismaClient } = require('@prisma/client');
 const chalk = require('chalk');
 
+const cors = require('cors');
 const app = express();
+app.use(cors());
 app.use(express.json());
 
 const prisma = new PrismaClient();
@@ -16,15 +18,8 @@ const kafka = new Kafka({
 const producer = kafka.producer();
 const consumer = kafka.consumer({ groupId: 'payment-group' });
 
-async function initKafka() {
-  await producer.connect();
-  console.log(chalk.green('[PAYMENT_SERVICE] ✅ Đã kết nối tới Kafka (Producer)'));
-
-  await consumer.connect();
-  console.log(chalk.green('[PAYMENT_SERVICE] ✅ Đã kết nối tới Kafka (Consumer)'));
-  
+async function runConsumer() {
   await consumer.subscribe({ topic: 'booking-events', fromBeginning: true });
-
   await consumer.run({
     eachMessage: async ({ topic, partition, message }) => {
       const event = JSON.parse(message.value.toString());
@@ -70,6 +65,28 @@ async function initKafka() {
   });
 }
 
+async function initKafka() {
+  await producer.connect();
+  console.log(chalk.green('[PAYMENT_SERVICE] ✅ Đã kết nối tới Kafka (Producer)'));
+
+  await consumer.connect();
+  console.log(chalk.green('[PAYMENT_SERVICE] ✅ Đã kết nối tới Kafka (Consumer)'));
+
+  consumer.on(consumer.events.CRASH, async ({ payload: { error } }) => {
+    console.error(chalk.red(`[PAYMENT_SERVICE] ⚠️ Consumer crash: ${error.message}. Reconnecting in 5s...`));
+    setTimeout(async () => {
+      try {
+        await consumer.connect();
+        await runConsumer();
+      } catch (err) {
+        console.error(chalk.red('[PAYMENT_SERVICE] ❌ Reconnect failed:', err.message));
+      }
+    }, 5000);
+  });
+
+  await runConsumer();
+}
+
 initKafka().catch(console.error);
 
 // API nạp tiền vào ví ảo để test
@@ -94,7 +111,16 @@ app.get('/wallets/:userId', async (req, res) => {
   res.json(wallet);
 });
 
+app.get('/wallets', async (req, res) => {
+  const wallets = await prisma.wallet.findMany({
+    orderBy: {
+      userId: 'asc'
+    }
+  });
+  res.json(wallets);
+});
+
 const PORT = 3002;
 app.listen(PORT, () => {
-  console.log(chalk.bgBlue.white(`[PAYMENT_SERVICE] 🚀 Server đang chạy tại http://localhost:${PORT}`));
+  console.log(chalk.blue(`[PAYMENT_SERVICE] 🚀 Server đang chạy tại http://localhost:${PORT}`));
 });
