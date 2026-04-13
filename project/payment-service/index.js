@@ -10,6 +10,12 @@ app.use(express.json());
 
 const prisma = new PrismaClient();
 
+const sseClients = [];
+function broadcastLog(msg, color) {
+  const data = JSON.stringify({ msg, color });
+  sseClients.forEach(client => client.write(`data: ${data}\n\n`));
+}
+
 const kafka = new Kafka({
   clientId: 'payment-service',
   brokers: ['localhost:9094']
@@ -25,10 +31,12 @@ async function runConsumer() {
       const event = JSON.parse(message.value.toString());
       console.log(chalk.cyan(`\n--------------------------------------------------`));
       console.log(chalk.cyan(`[PAYMENT_SERVICE] 📥 NHẬN EVENT TỪ KAFKA <- Topic [booking-events]: ${event.type}`));
+      broadcastLog(`[PAYMENT] 📥 Kafka ← booking-events: ${event.type}`, 'cyan');
       
       if (event.type === 'BookingCreated') {
         const { bookingId, userId, price } = event.payload;
         console.log(chalk.yellow(`[PAYMENT_SERVICE] ⚙️ Đang xử lý trừ tiền $${price} cho User #${userId}...`));
+        broadcastLog(`[PAYMENT] ⚙️ Xử lý thanh toán $${price} cho User #${userId}`, 'orange');
 
         // Kiểm tra số dư
         const wallet = await prisma.wallet.findUnique({ where: { userId } });
@@ -42,8 +50,10 @@ async function runConsumer() {
           });
           paymentSuccess = true;
           console.log(chalk.green(`[PAYMENT_SERVICE] ✅ Trừ tiền thành công! Số dư còn lại: $${wallet.balance - price}`));
+          broadcastLog(`[PAYMENT] ✅ Trừ tiền OK! Số dư còn: $${wallet.balance - price}`, 'limegreen');
         } else {
           console.log(chalk.red(`[PAYMENT_SERVICE] ❌ Từ chối: Số dư không đủ (hoặc không tìm thấy ví)!`));
+          broadcastLog(`[PAYMENT] ❌ Từ chối: Số dư không đủ!`, 'tomato');
         }
 
         // Bắn event trả lại
@@ -59,6 +69,7 @@ async function runConsumer() {
         
         const color = paymentSuccess ? chalk.magenta : chalk.redBright;
         console.log(color(`[PAYMENT_SERVICE] 📤 BẮN KAFKA EVENT -> Topic [payment-events]: "${responseEvent.type}" cho Đơn #${bookingId}`));
+        broadcastLog(`[PAYMENT] 📤 Kafka → payment-events: ${responseEvent.type} (Đơn #${bookingId})`, paymentSuccess ? 'violet' : 'tomato');
         console.log(chalk.cyan(`--------------------------------------------------\n`));
       }
     },
@@ -88,6 +99,18 @@ async function initKafka() {
 }
 
 initKafka().catch(console.error);
+
+app.get('/events', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders();
+  sseClients.push(res);
+  req.on('close', () => {
+    const i = sseClients.indexOf(res);
+    if (i !== -1) sseClients.splice(i, 1);
+  });
+});
 
 // API nạp tiền vào ví ảo để test
 app.post('/wallets', async (req, res) => {
