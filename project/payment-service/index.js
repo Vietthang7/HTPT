@@ -184,11 +184,6 @@ app.post('/wallets', async (req, res) => {
   }
 });
 
-app.get('/wallets/:userId', async (req, res) => {
-  const wallet = await prisma.wallet.findUnique({ where: { userId: parseInt(req.params.userId) } });
-  res.json(wallet);
-});
-
 app.get('/wallets', async (req, res) => {
   const wallets = await prisma.wallet.findMany({
     orderBy: {
@@ -198,7 +193,12 @@ app.get('/wallets', async (req, res) => {
   res.json(wallets);
 });
 
-const PORT = 3002;
+app.get('/wallets/:userId', async (req, res) => {
+  const wallet = await prisma.wallet.findUnique({ where: { userId: parseInt(req.params.userId) } });
+  res.json(wallet);
+});
+
+const PORT = 3789;
 app.listen(PORT, () => {
   console.log(chalk.blue(`[PAYMENT_SERVICE] 🚀 Server đang chạy tại http://localhost:${PORT}`));
 });
